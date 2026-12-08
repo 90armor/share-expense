@@ -113,10 +113,13 @@ function checkEnvWord(word) {
 // Deleting a test file asks the user (permissionDecision "ask") instead of
 // blocking: CLAUDE.md › Working Rules forbids passing by removing tests, but a
 // test file is sometimes removed on purpose. Edits inside test files are
-// testGuard.mjs. Globs count when they match a sample test name (`rm *`).
+// testGuard.mjs. A glob counts when its literal tail, after the last `*`, `?`
+// or `]`, could end a test name, whatever comes before it: `money.*`, `mvp*`,
+// `*.ts` and `*` ask, `*.txt` does not. No regex is built, so a range the
+// hook could not compile (`[z-a]`) cannot fail it closed.
 const isTestName = (/** @type {string} */ name) =>
   /\.(test|spec)\.ts$/.test(name);
-const TEST_SAMPLES = ["a.test.ts", "a.spec.ts"];
+const TEST_ENDINGS = [".test.ts", ".spec.ts"];
 
 /** @param {string} text */
 function mayNameTestFile(text) {
@@ -125,13 +128,11 @@ function mayNameTestFile(text) {
     if (!segment) continue;
     if (isTestName(segment)) return true;
     if (!/[*?[]/.test(segment)) continue;
-    let re;
-    try {
-      re = globToRegex(segment);
-    } catch {
-      return true; // a glob we cannot compile (`[z-a]`) may match: ask
-    }
-    if (TEST_SAMPLES.some((name) => re.test(name))) return true;
+    const last = Math.max(
+      ...["*", "?", "]"].map((c) => segment.lastIndexOf(c)),
+    );
+    const tail = segment.slice(last + 1);
+    if (TEST_ENDINGS.some((ending) => ending.endsWith(tail))) return true;
   }
   return false;
 }

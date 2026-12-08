@@ -275,6 +275,10 @@ const ALLOW: Row[] = [
   bash("rm src/lib/test.ts"),
   bash("rm -- -rf file"),
   bash("rm - file"),
+  // Globs whose literal tail can never end a test name.
+  bash("rm *.txt"),
+  bash("rm logs/*.log"),
+  bash("rm [z-a].txt"),
   bash("rmdir d"),
   bash("cat src/lib/money.test.ts"),
   // A shell `*` skips dotfiles; only the Grep tool's glob is strict.
@@ -338,9 +342,14 @@ const ASK: Row[] = [
   bash("git rm --cached e2e/x.spec.ts"),
   bash("bash -c 'rm a.test.ts'"),
   bash("ls && rm a.test.ts"),
-  // A glob the hook cannot compile (range out of order) may still name a
-  // test file: ask, never block.
-  bash("rm [z-a].txt"),
+  // A glob asks when its literal tail (after the last `*`, `?` or `]`) could
+  // end a test name, whatever comes before: `money.*` expands to
+  // `money.test.ts` too. Ranges the hook cannot compile are not compiled.
+  bash("rm src/lib/money.*"),
+  bash("rm e2e/mvp*"),
+  bash("git rm 'src/lib/m*'"),
+  bash("rm src/lib/money.test.t?"),
+  bash("rm src/lib/money.[st]*"),
   bash("git rm [z-a].ts"),
 ];
 
