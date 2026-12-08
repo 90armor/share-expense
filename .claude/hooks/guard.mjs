@@ -124,11 +124,14 @@ function mayNameTestFile(text) {
     const segment = alt.split("/").pop();
     if (!segment) continue;
     if (isTestName(segment)) return true;
-    if (
-      /[*?[]/.test(segment) &&
-      TEST_SAMPLES.some((name) => globToRegex(segment).test(name))
-    )
-      return true;
+    if (!/[*?[]/.test(segment)) continue;
+    let re;
+    try {
+      re = globToRegex(segment);
+    } catch {
+      return true; // a glob we cannot compile (`[z-a]`) may match: ask
+    }
+    if (TEST_SAMPLES.some((name) => re.test(name))) return true;
   }
   return false;
 }

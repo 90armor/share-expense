@@ -338,6 +338,10 @@ const ASK: Row[] = [
   bash("git rm --cached e2e/x.spec.ts"),
   bash("bash -c 'rm a.test.ts'"),
   bash("ls && rm a.test.ts"),
+  // A glob the hook cannot compile (range out of order) may still name a
+  // test file: ask, never block.
+  bash("rm [z-a].txt"),
+  bash("git rm [z-a].ts"),
 ];
 
 describe("guard hook asks before a test file is deleted", () => {
