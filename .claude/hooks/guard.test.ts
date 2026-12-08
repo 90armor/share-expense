@@ -89,7 +89,11 @@ function runHook(stdin: string) {
     encoding: "utf8",
     timeout: 10_000,
   });
-  return { status: result.status, stderr: result.stderr };
+  return {
+    status: result.status,
+    stdout: result.stdout,
+    stderr: result.stderr,
+  };
 }
 
 function run(row: Row) {
@@ -110,6 +114,7 @@ function run(row: Row) {
 const BLOCK: Row[] = [
   // rm -rf, any flag form, wrapped or chained
   bash("rm -rf build"),
+  bash("rm -rf a.test.ts"),
   bash("rm -fr build"),
   bash("rm -r -f build"),
   bash("rm --recursive --force build"),
@@ -266,7 +271,16 @@ const ALLOW: Row[] = [
   bash("rm -r somedir"),
   bash("rm -f file"),
   bash("rm file"),
+  bash("rm src/lib/money.ts"),
+  bash("rm src/lib/test.ts"),
+  bash("rm -- -rf file"),
+  bash("rm - file"),
+  // Globs whose literal tail can never end a test name.
+  bash("rm *.txt"),
+  bash("rm logs/*.log"),
+  bash("rm [z-a].txt"),
   bash("rmdir d"),
+  bash("cat src/lib/money.test.ts"),
   // A shell `*` skips dotfiles; only the Grep tool's glob is strict.
   bash("echo a=*"),
 
@@ -316,6 +330,47 @@ const ALLOW: Row[] = [
   tool("Edit", { file_path: "/r/.env", old_string: "a", new_string: "b" }),
 ];
 
+// Deleting a test file asks the user (exit 0, permissionDecision "ask").
+const ASK: Row[] = [
+  bash("rm src/lib/money.test.ts"),
+  bash("rm -f src/lib/money.test.ts"),
+  bash("rm -- e2e/mvpHappyPath.spec.ts"),
+  bash("rm src/lib/*.test.ts"),
+  bash("rm src/lib/*"),
+  bash("rm src/lib/money.{ts,test.ts}"),
+  bash("git rm src/lib/money.test.ts"),
+  bash("git rm --cached e2e/x.spec.ts"),
+  bash("bash -c 'rm a.test.ts'"),
+  bash("ls && rm a.test.ts"),
+  // A glob asks when its literal tail (after the last `*`, `?` or `]`) could
+  // end a test name, whatever comes before: `money.*` expands to
+  // `money.test.ts` too. Ranges the hook cannot compile are not compiled.
+  bash("rm src/lib/money.*"),
+  bash("rm e2e/mvp*"),
+  bash("git rm 'src/lib/m*'"),
+  bash("rm src/lib/money.test.t?"),
+  bash("rm src/lib/money.[st]*"),
+  bash("git rm [z-a].ts"),
+];
+
+describe("guard hook asks before a test file is deleted", () => {
+  it.each(ASK.map((row) => [row.label, row] as const))("%s", (_, row) => {
+    const { status, stdout, stderr } = run(row);
+    expect(stderr).toBe("");
+    expect(status).toBe(0);
+    const out = JSON.parse(stdout).hookSpecificOutput;
+    expect(out.hookEventName).toBe("PreToolUse");
+    expect(out.permissionDecision).toBe("ask");
+    expect(out.permissionDecisionReason).toContain("deletes a test file");
+  });
+
+  it("blocks, not asks, when the same command also breaks a rule", () => {
+    const { status, stdout } = run(bash("rm a.test.ts && rm -rf b"));
+    expect(status).toBe(2);
+    expect(stdout).toBe("");
+  });
+});
+
 describe("guard hook blocks with exit 2 and a reason on stderr", () => {
   it.each(BLOCK.map((row) => [row.label, row] as const))("%s", (_, row) => {
     const { status, stderr } = run(row);
@@ -326,8 +381,9 @@ describe("guard hook blocks with exit 2 and a reason on stderr", () => {
 
 describe("guard hook allows with exit 0 and no output", () => {
   it.each(ALLOW.map((row) => [row.label, row] as const))("%s", (_, row) => {
-    const { status, stderr } = run(row);
+    const { status, stdout, stderr } = run(row);
     expect(stderr).toBe("");
+    expect(stdout).toBe("");
     expect(status).toBe(0);
   });
 });
