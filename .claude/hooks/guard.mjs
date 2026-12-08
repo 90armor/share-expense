@@ -1,7 +1,9 @@
 // @ts-check
 // PreToolUse guard for CLAUDE.md › Absolute Don'ts. Claude Code sends the hook
 // JSON on stdin; exit 2 blocks the tool call (stderr is the reason Claude
-// sees), exit 0 leaves it to the normal permission flow. Any error inside the
+// sees), exit 0 leaves it to the normal permission flow, and exit 0 with a
+// permissionDecision "ask" JSON on stdout asks the user (deleting a test
+// file; a block anywhere in the command wins). Any error inside the
 // guard also exits 2 (fail closed). What it matches and what it cannot catch:
 // docs/decisions.md › Guard hook. Tests: guard.test.ts next to this file.
 import { execFileSync } from "node:child_process";
@@ -9,7 +11,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 /** @typedef {{ words: string[], redirects: string[], heredocs: string[], hereStrings: string[] }} Command */
-/** @typedef {{ cwd: string }} Context */
+/** @typedef {{ cwd: string, asks: string[] }} Context */
 
 const EXIT_BLOCK = 2;
 const MAX_DEPTH = 5;
@@ -104,6 +106,39 @@ function checkEnvWord(word) {
   const candidates = eq >= 0 ? [word, word.slice(eq + 1)] : [word];
   if (candidates.some((candidate) => mayNameEnvFile(candidate)))
     throw new Block(`reads an env file (${word}); ${ENV_HINT}`);
+}
+
+// ---------------------------------------------------------------- test files
+
+// Deleting a test file asks the user (permissionDecision "ask") instead of
+// blocking: CLAUDE.md › Working Rules forbids passing by removing tests, but a
+// test file is sometimes removed on purpose. Edits inside test files are
+// testGuard.mjs. Globs count when they match a sample test name (`rm *`).
+const isTestName = (/** @type {string} */ name) =>
+  /\.(test|spec)\.ts$/.test(name);
+const TEST_SAMPLES = ["a.test.ts", "a.spec.ts"];
+
+/** @param {string} text */
+function mayNameTestFile(text) {
+  for (const alt of braceExpand(text)) {
+    const segment = alt.split("/").pop();
+    if (!segment) continue;
+    if (isTestName(segment)) return true;
+    if (
+      /[*?[]/.test(segment) &&
+      TEST_SAMPLES.some((name) => globToRegex(segment).test(name))
+    )
+      return true;
+  }
+  return false;
+}
+
+/** @param {string[]} paths @param {string[]} argv @param {Context} ctx */
+function askIfTestFiles(paths, argv, ctx) {
+  if (paths.some(mayNameTestFile))
+    ctx.asks.push(
+      `deletes a test file (${argv.join(" ")}). CLAUDE.md › Working Rules: fix the root cause, never make tests pass by removing them. Approve only if removing this test is intended`,
+    );
 }
 
 // ---------------------------------------------------------------- shell parser
@@ -541,13 +576,17 @@ function isCommit(dir, name) {
   );
 }
 
-/** @param {string[]} argv */
-function checkRm(argv) {
+/** @param {string[]} argv @param {Context} ctx */
+function checkRm(argv, ctx) {
   let recursive = false;
   let force = false;
+  let options = true;
+  /** @type {string[]} */
+  const paths = [];
   for (const a of argv.slice(1)) {
-    if (a === "--") break;
-    if (isLong(a, "--recursive")) recursive = true;
+    if (!options || a === "-" || !a.startsWith("-")) paths.push(a);
+    else if (a === "--") options = false;
+    else if (isLong(a, "--recursive")) recursive = true;
     else if (isLong(a, "--force")) force = true;
     else if (/^-[A-Za-z]+$/.test(a)) {
       if (/[rR]/.test(a)) recursive = true;
@@ -556,6 +595,7 @@ function checkRm(argv) {
   }
   if (recursive && force)
     throw new Block(`rm with recursive + force flags (${argv.join(" ")})`);
+  askIfTestFiles(paths, argv, ctx);
 }
 
 /** @param {string[]} args @param {string} dir */
@@ -622,9 +662,9 @@ function checkCheckout(args, dir) {
     throw discard();
 }
 
-/** @param {string[]} argv @param {string} cwd */
-function checkGit(argv, cwd) {
-  let dir = cwd;
+/** @param {string[]} argv @param {Context} ctx */
+function checkGit(argv, ctx) {
+  let dir = ctx.cwd;
   let i = 1;
   while (i < argv.length && argv[i].startsWith("-")) {
     const a = argv[i];
@@ -678,6 +718,11 @@ function checkGit(argv, cwd) {
     case "rm":
       if (hasLong(args, "--force") || hasShort(args, "f"))
         throw new Block("git rm -f");
+      askIfTestFiles(
+        args.filter((a) => !a.startsWith("-")),
+        argv,
+        ctx,
+      );
       return;
   }
 }
@@ -714,8 +759,8 @@ function checkArgv(argv, command, ctx, depth) {
     for (const text of [...argv.slice(1), ...fed])
       if (ENV_IN_CODE.test(text))
         throw new Block(`${name} code that names an env file; ${ENV_HINT}`);
-  } else if (name === "rm") checkRm(argv);
-  else if (name === "git") checkGit(argv, ctx.cwd);
+  } else if (name === "rm") checkRm(argv, ctx);
+  else if (name === "git") checkGit(argv, ctx);
   else if (name === "gh") checkGh(argv);
 }
 
@@ -743,7 +788,12 @@ function checkScript(script, ctx, depth) {
 
 // ---------------------------------------------------------------- entry
 
-/** @param {any} input the PreToolUse hook JSON */
+/**
+ * Throws Block to block; returns the reasons to ask the user (empty: no
+ * decision). A Block anywhere in the command wins over an ask.
+ * @param {any} input the PreToolUse hook JSON
+ * @returns {string[]}
+ */
 function check(input) {
   const ti = input.tool_input ?? {};
   /** @param {unknown} value */
@@ -753,22 +803,39 @@ function check(input) {
   };
   switch (input.tool_name) {
     case "Read":
-      return envBlock(ti.file_path);
+      envBlock(ti.file_path);
+      return [];
     case "Grep":
       envBlock(ti.path);
-      return envBlock(ti.glob, true);
+      envBlock(ti.glob, true);
+      return [];
     case "Glob":
       envBlock(ti.path);
-      return envBlock(ti.pattern);
+      envBlock(ti.pattern);
+      return [];
     case "Bash":
-    case "Monitor":
-      if (typeof ti.command === "string")
-        checkScript(ti.command, { cwd: input.cwd || process.cwd() }, 0);
+    case "Monitor": {
+      /** @type {Context} */
+      const ctx = { cwd: input.cwd || process.cwd(), asks: [] };
+      if (typeof ti.command === "string") checkScript(ti.command, ctx, 0);
+      return ctx.asks;
+    }
   }
+  return [];
 }
 
 try {
-  check(JSON.parse(readFileSync(0, "utf8")));
+  const asks = check(JSON.parse(readFileSync(0, "utf8")));
+  if (asks.length)
+    process.stdout.write(
+      JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "ask",
+          permissionDecisionReason: `${SELF}: ${asks.join("; ")}.`,
+        },
+      }),
+    );
 } catch (error) {
   const reason =
     error instanceof Block

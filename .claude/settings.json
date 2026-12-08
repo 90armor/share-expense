@@ -35,6 +35,18 @@
             "onFailure": "block"
           }
         ]
+      },
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/testGuard.mjs"],
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
       }
     ],
     "PostToolUse": [
